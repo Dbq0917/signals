@@ -1316,3 +1316,5 @@ export {
 	Effect,
 	Computed,
 };
+
+export * from "./shared-signal";
