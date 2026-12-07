@@ -1077,6 +1077,93 @@ function startCapturingEffects(): () => Effect[] | undefined {
 	};
 }
 
+type OwnShape = {
+	keys: string[];
+	actions: string[];
+	objects: string[];
+};
+
+type PrototypeShape = {
+	keys: string[];
+	actions: Record<string, (...args: unknown[]) => unknown>;
+};
+
+const ownShapeCache = new WeakMap<object, Map<string, OwnShape>>();
+const nullProtoShapeCache = new Map<string, OwnShape>();
+const prototypeShapeCache = new WeakMap<object, PrototypeShape>();
+const wrappedActions = new WeakMap<
+	(...args: unknown[]) => unknown,
+	(...args: unknown[]) => unknown
+>();
+
+function wrapPrototypeAction(fn: (...args: unknown[]) => unknown) {
+	let wrapped = wrappedActions.get(fn);
+	if (wrapped === undefined) {
+		wrapped = action(fn);
+		wrappedActions.set(fn, wrapped);
+	}
+	return wrapped;
+}
+
+function getOwnShape(value: object): OwnShape {
+	const keys = Object.getOwnPropertyNames(value);
+	let shapeKey = "";
+	for (let i = 0; i < keys.length; i++) {
+		const key = keys[i];
+		shapeKey += key.length + ":" + key;
+	}
+
+	const proto = Object.getPrototypeOf(value);
+	let cache = proto ? ownShapeCache.get(proto) : nullProtoShapeCache;
+	if (cache === undefined) {
+		cache = new Map();
+		ownShapeCache.set(proto!, cache);
+	}
+	let shape = cache.get(shapeKey);
+	if (shape === undefined) {
+		const actions: string[] = [];
+		const objects: string[] = [];
+		for (let i = 0; i < keys.length; i++) {
+			const key = keys[i];
+			const desc = Object.getOwnPropertyDescriptor(value, key);
+			if (desc === undefined || !("value" in desc)) continue;
+			const val = desc.value;
+			if (typeof val === "function") {
+				if (key !== "constructor") actions.push(key);
+			} else if (typeof val === "object" && val !== null) {
+				objects.push(key);
+			}
+		}
+		shape = { keys, actions, objects };
+		cache.set(shapeKey, shape);
+	}
+	return shape;
+}
+
+function getPrototypeShape(proto: object): PrototypeShape {
+	let shape = prototypeShapeCache.get(proto);
+	if (shape === undefined) {
+		const keys = Object.getOwnPropertyNames(proto);
+		const actions: Record<string, (...args: unknown[]) => unknown> =
+			Object.create(null);
+		for (let i = 0; i < keys.length; i++) {
+			const key = keys[i];
+			const desc = Object.getOwnPropertyDescriptor(proto, key);
+			if (
+				desc !== undefined &&
+				"value" in desc &&
+				typeof desc.value === "function" &&
+				key !== "constructor"
+			) {
+				actions[key] = wrapPrototypeAction(desc.value);
+			}
+		}
+		shape = { keys, actions };
+		prototypeShapeCache.set(proto, shape);
+	}
+	return shape;
+}
+
 const wrapInAction = (value: Record<string, unknown>, visited: object[]) => {
 	visited.push(value);
 	// Leaves built-ins like Map, Date and Array alone.
@@ -1084,28 +1171,42 @@ const wrapInAction = (value: Record<string, unknown>, visited: object[]) => {
 		Object.prototype.toString.call(value) === "[object Object]";
 	// Avoids reading `value[key]`, which could run a shadowing getter.
 	const seen: Record<string, boolean> = Object.create(null);
-	for (
-		let obj = value;
-		obj && obj !== Object.prototype;
-		obj = walkPrototypes && Object.getPrototypeOf(obj)
-	) {
-		const descs = Object.getOwnPropertyDescriptors(obj);
-		for (const key in descs) {
-			if (seen[key]) continue;
-			seen[key] = true;
-			const val = descs[key].value;
-			if (typeof val === "function") {
-				if (key !== "constructor") {
-					value[key] = action(val as (...args: unknown[]) => unknown);
-				}
-			} else if (
-				obj === value &&
-				typeof val === "object" &&
-				val !== null &&
-				!("brand" in val) &&
-				visited.indexOf(val) < 0
-			) {
-				wrapInAction(val as Record<string, unknown>, visited);
+	const ownShape = getOwnShape(value);
+	for (let i = 0; i < ownShape.keys.length; i++) {
+		seen[ownShape.keys[i]] = true;
+	}
+	for (let i = 0; i < ownShape.actions.length; i++) {
+		const key = ownShape.actions[i];
+		const val = value[key];
+		if (typeof val === "function") {
+			value[key] = action(val as (...args: unknown[]) => unknown);
+		}
+	}
+	for (let i = 0; i < ownShape.objects.length; i++) {
+		const key = ownShape.objects[i];
+		const val = value[key];
+		if (
+			typeof val === "object" &&
+			val !== null &&
+			!("brand" in val) &&
+			visited.indexOf(val) < 0
+		) {
+			wrapInAction(val as Record<string, unknown>, visited);
+		}
+	}
+	if (walkPrototypes) {
+		for (
+			let proto = Object.getPrototypeOf(value);
+			proto && proto !== Object.prototype;
+			proto = Object.getPrototypeOf(proto)
+		) {
+			const shape = getPrototypeShape(proto);
+			for (let i = 0; i < shape.keys.length; i++) {
+				const key = shape.keys[i];
+				if (seen[key]) continue;
+				seen[key] = true;
+				const wrapped = shape.actions[key];
+				if (wrapped !== undefined) value[key] = wrapped;
 			}
 		}
 	}

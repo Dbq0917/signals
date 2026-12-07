@@ -2507,6 +2507,11 @@ describe("createModel", () => {
 		expect(effectRunCount).to.equal(2);
 		expect(model.stats.counts.primary.value).to.equal(1);
 		expect(model.stats.counts.secondary.value).to.equal(1);
+
+		const secondModel = new TestModel();
+		secondModel.stats.counts.incrementBoth();
+		expect(secondModel.stats.counts.primary.value).to.equal(1);
+		expect(secondModel.stats.counts.secondary.value).to.equal(1);
 	});
 
 	it("should automatically batch signal updates within actions", () => {
@@ -3546,6 +3551,24 @@ describe("createModel", () => {
 		expect(counter.incrementByTen()).to.equal(11);
 	});
 
+	it("should not read accessors when reusing a cached shape", () => {
+		const getter = vi.fn(() => () => "lazy");
+		const LazyModel = createModel(() => ({
+			count: signal(0),
+			get lazy() {
+				return getter();
+			},
+		}));
+
+		const first = new LazyModel();
+		const second = new LazyModel();
+
+		expect(getter).not.toHaveBeenCalled();
+		expect(typeof first.lazy).to.equal("function");
+		expect(getter).toHaveBeenCalledOnce();
+		expect(second.lazy()).to.equal("lazy");
+	});
+
 	it("should leave nested built-ins and signals untouched", () => {
 		const count = signal(0);
 		const doubled = computed(() => count.value * 2);
@@ -3593,11 +3616,15 @@ describe("createModel", () => {
 
 		const CounterModel = createModel(() => new Counter());
 		const counter = new CounterModel();
+		const secondCounter = new CounterModel();
 
 		expect(getter).not.toHaveBeenCalled();
 		expect(Object.prototype.hasOwnProperty.call(counter, "read")).to.equal(
 			false
 		);
+		expect(
+			Object.prototype.hasOwnProperty.call(secondCounter, "read")
+		).to.equal(false);
 		expect(counter.read()).to.equal("getter");
 		expect(method).not.toHaveBeenCalled();
 	});
@@ -3616,9 +3643,11 @@ describe("createModel", () => {
 		);
 
 		const model = new Model();
+		const secondModel = new Model();
 		model.increment();
+		secondModel.increment();
 
-		expect(own).toHaveBeenCalledOnce();
+		expect(own).toHaveBeenCalledTimes(2);
 		expect(inherited).not.toHaveBeenCalled();
 	});
 
@@ -3648,6 +3677,11 @@ describe("createModel", () => {
 		parent.child.bump();
 		expect(effectRunCount).to.equal(2);
 		dispose();
+
+		const secondParent = new ParentModel();
+		secondParent.child.bump();
+		expect(secondParent.total.value).to.equal(1);
+		expect(secondParent.child.value.value).to.equal(1);
 	});
 
 	it("pauses and resumes model effects without losing state", () => {
